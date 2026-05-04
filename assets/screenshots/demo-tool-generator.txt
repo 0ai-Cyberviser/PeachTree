@@ -1,0 +1,22 @@
+🌳 PeachTree OS - Tool Generator
+==================================================
+
+✅ Generated tool: check-docker
+   Pattern: docker ps | grep nginx
+   Frequency: 7x
+   Location: /home/x/.peachtree/tools/check-docker.sh
+
+✅ Generated tool: gst
+   Pattern: git status | grep modified
+   Frequency: 6x
+   Location: /home/x/.peachtree/tools/gst.sh
+
+✅ Generated tool: k8s-status
+   Pattern: kubectl get pods | grep Running
+   Frequency: 5x
+   Location: /home/x/.peachtree/tools/k8s-status.sh
+
+📦 Installer created: /home/x/.peachtree/install_tools.sh
+
+🚀 To install all tools, run:
+   bash /home/x/.peachtree/install_tools.sh

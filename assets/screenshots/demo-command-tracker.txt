@@ -1,0 +1,22 @@
+🌳 PeachTree OS - Command Tracker
+==================================================
+✅ Imported 6 commands from bash history
+
+📊 Statistics:
+   Total commands: 18
+   Unique commands: 6
+   Frequent patterns: 5
+
+🔥 Most Frequent Patterns:
+   [  6x] git
+   [  3x] git -m
+   [  3x] huggingface-cli
+   [  3x] ```
+   [  3x] ```python
+
+🔮 Command Predictions:
+   1. huggingface-cli upload userid/openmythos-checkpoint model.pt
+   2. git push
+   3. git commit -m "Trained model epoch 5"
+   4. git add checkpoints/security_model_final.pt
+   5. ```python

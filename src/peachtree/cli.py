@@ -30,6 +30,7 @@ from .training_plan import DryRunTrainingPlanner
 from .doctor import PeachTreeDoctor, command_names_from_parser
 from .workspace import PeachWorkspace, build_workspace, workspace_report, write_default_workspace
 from .seeds import PeachSeedExporter, write_seed_manifest
+from .peachfuzz_live import PeachFuzzIntegrationError, build_peachfuzz_dataset, ensure_local_path
 
 
 def run_plan(args: argparse.Namespace) -> int:
@@ -600,6 +601,30 @@ def run_seeds(args: argparse.Namespace) -> int:
         print(manifest.to_json())
     return 0
 
+def run_peachfuzz_live(args: argparse.Namespace) -> int:
+    try:
+        repo = ensure_local_path(args.peachfuzz_repo, "peachfuzz repo")
+        report = build_peachfuzz_dataset(
+            repo,
+            dataset_path=args.dataset,
+            manifest_path=args.manifest,
+            lineage_path=args.lineage,
+            lineage_markdown_path=args.lineage_markdown,
+            integration_report_path=args.report,
+            repo_name=args.repo_name,
+            report_dir=args.report_dir,
+            license_id=args.license,
+            domain=args.domain,
+        )
+    except PeachFuzzIntegrationError as exc:
+        print(json.dumps({"error": str(exc)}, indent=2, sort_keys=True))
+        return 2
+    print(json.dumps(report, indent=2, sort_keys=True))
+    if args.fail_if_empty and not report["records"]:
+        return 1
+    return 0
+
+
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="peachtree", description="Recursive learning-tree dataset engine")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -910,6 +935,23 @@ def make_parser() -> argparse.ArgumentParser:
 
     policy = sub.add_parser("policy", help="show collection safety policy")
     policy.set_defaults(func=run_policy)
+
+    live = sub.add_parser(
+        "peachfuzz-live",
+        help="ingest local PeachFuzz reports into a review-only PeachTree dataset",
+    )
+    live.add_argument("--peachfuzz-repo", required=True, help="local PeachFuzz checkout (URLs are rejected)")
+    live.add_argument("--repo-name", default="0ai-Cyberviser/peachfuzz")
+    live.add_argument("--report-dir", help="report directory, relative to the PeachFuzz repo unless absolute")
+    live.add_argument("--dataset", default="data/datasets/peachfuzz-instruct.jsonl")
+    live.add_argument("--manifest", default="data/manifests/peachfuzz.json")
+    live.add_argument("--lineage", default="reports/peachfuzz-lineage.json")
+    live.add_argument("--lineage-markdown", default="reports/peachfuzz-lineage.md")
+    live.add_argument("--report", default="reports/peachfuzz-integration.json")
+    live.add_argument("--license", default="apache-2.0")
+    live.add_argument("--domain", default="peachfuzz")
+    live.add_argument("--fail-if-empty", action="store_true", help="exit non-zero when no records were produced")
+    live.set_defaults(func=run_peachfuzz_live)
 
     return parser
 

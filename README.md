@@ -188,3 +188,49 @@ peachtree train-plan --job-card reports/lora-job-card.json --output reports/dry-
 ```
 
 These commands are dry-run only and do not launch training.
+
+## Live PeachFuzz integration
+
+`peachtree peachfuzz-live` turns a **local** PeachFuzz checkout's reports into a
+review-only PeachTree dataset. It reads fuzz run summaries, aggregated telemetry
+(`reports/summary.json`), crash findings, minimized reproducers, regression
+reproducer metadata, crash triage notes, and seed corpus descriptions. It writes:
+
+- `data/datasets/peachfuzz-instruct.jsonl`
+- `data/manifests/peachfuzz.json`
+- `reports/peachfuzz-lineage.json` and `reports/peachfuzz-lineage.md`
+- `reports/peachfuzz-integration.json` (record counts, source files, blocked artifacts, redactions)
+
+```bash
+# Optional: produce fresh local reports inside the PeachFuzz checkout first.
+(cd ../peachfuzz && peachfuzz run --target json --backend peachtrace --runs 50 corpus/json_api \
+  && peachfuzz minimize-reports --report-dir reports --generate-reproducers \
+  && python scripts/build_summary.py)
+
+peachtree peachfuzz-live --peachfuzz-repo ../peachfuzz --fail-if-empty
+peachtree audit --dataset data/datasets/peachfuzz-instruct.jsonl --domain peachfuzz
+peachtree score --dataset data/datasets/peachfuzz-instruct.jsonl --markdown-output reports/peachfuzz-quality.md
+peachtree dedup --source data/datasets/peachfuzz-instruct.jsonl --output data/datasets/peachfuzz-instruct.dedup.jsonl
+peachtree readiness --dataset data/datasets/peachfuzz-instruct.dedup.jsonl --output reports/peachfuzz-readiness.json
+peachtree license-gate --dataset data/datasets/peachfuzz-instruct.dedup.jsonl --markdown-output reports/peachfuzz-license-gate.md
+peachtree model-card --dataset data/datasets/peachfuzz-instruct.dedup.jsonl --model-name PeachFuzz-Live-Dataset --output reports/peachfuzz-model-card.md
+```
+
+The command accepts local paths only and rejects URLs. It never executes fuzz
+payloads or reproducers, never contacts the network, and never trains a model.
+Secret-like values and private keys are redacted, and records that still look
+unsafe are dropped and listed under `blocked` in the integration report.
+
+### CI workflow
+
+`.github/workflows/peachtree-peachfuzz-live.yml` runs on manual dispatch or a
+weekly schedule. It checks out PeachFuzz, runs a local PeachTrace smoke pass on a
+bundled corpus, ingests the reports, runs the audit, score, dedup, readiness,
+license-gate, and model-card commands, uploads the results as CI artifacts, and
+opens a review pull request from `peachtree/peachfuzz-live`. It never pushes to
+the base branch. Generated datasets stay gitignored locally and only reach the
+repository through that review PR.
+
+Dispatch inputs: `peachfuzz_repository` (default `0ai-Cyberviser/peachfuzz`),
+`peachfuzz_ref` (default `main`), `target` (default `json`), and `runs`
+(default `50`).

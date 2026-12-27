@@ -1,0 +1,172 @@
+name: PeachTree PeachFuzz Live Integration
+
+# Review-first PeachTree <-> PeachFuzz integration.
+# Checks out a local copy of PeachFuzz, runs a safe local PeachTrace smoke pass,
+# ingests the resulting reports into PeachTree, runs the dataset gates, uploads
+# review artifacts, and opens a review PR. It never pushes to the base branch,
+# never trains models, and never contacts third-party targets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      peachfuzz_repository:
+        description: "PeachFuzz repository to check out (owner/name)"
+        required: false
+        default: "0ai-Cyberviser/peachfuzz"
+      peachfuzz_ref:
+        description: "PeachFuzz branch, tag, or SHA"
+        required: false
+        default: "main"
+      target:
+        description: "Local PeachFuzz parser target for the smoke pass"
+        required: false
+        default: "json"
+      runs:
+        description: "Smoke pass iterations"
+        required: false
+        default: "50"
+  schedule:
+    - cron: "41 4 * * 2"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: peachtree-peachfuzz-live
+  cancel-in-progress: false
+
+jobs:
+  peachfuzz-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out PeachTree
+        uses: actions/checkout@v4
+
+      - name: Check out PeachFuzz
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.inputs.peachfuzz_repository || '0ai-Cyberviser/peachfuzz' }}
+          ref: ${{ github.event.inputs.peachfuzz_ref || 'main' }}
+          path: .peachfuzz-src
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PeachTree and PeachFuzz
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+          python -m pip install -e ./.peachfuzz-src
+
+      - name: Run safe local PeachTrace smoke pass
+        working-directory: .peachfuzz-src
+        env:
+          TARGET: ${{ github.event.inputs.target || 'json' }}
+          RUNS: ${{ github.event.inputs.runs || '50' }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            json|json_api) CORPUS=corpus/json_api ;;
+            graphql) CORPUS=corpus/graphql ;;
+            openapi) CORPUS=corpus/openapi ;;
+            webhook) CORPUS=corpus/webhook ;;
+            *) CORPUS=corpus/json_api ;;
+          esac
+          mkdir -p reports
+          peachfuzz run --target "$TARGET" --backend peachtrace --runs "$RUNS" --report-dir reports "$CORPUS" || \
+            peachfuzz peachtrace --target "$TARGET" --runs "$RUNS" --report-dir reports "$CORPUS"
+          peachfuzz minimize-reports --report-dir reports --generate-reproducers || true
+          if [ -f scripts/build_summary.py ]; then
+            python scripts/build_summary.py || true
+          fi
+
+      - name: Ingest PeachFuzz reports into PeachTree
+        run: |
+          mkdir -p data/datasets data/manifests reports
+          peachtree peachfuzz-live \
+            --peachfuzz-repo .peachfuzz-src \
+            --repo-name "${{ github.event.inputs.peachfuzz_repository || '0ai-Cyberviser/peachfuzz' }}" \
+            --dataset data/datasets/peachfuzz-instruct.jsonl \
+            --manifest data/manifests/peachfuzz.json \
+            --lineage reports/peachfuzz-lineage.json \
+            --lineage-markdown reports/peachfuzz-lineage.md \
+            --report reports/peachfuzz-integration.json \
+            --fail-if-empty
+
+      - name: Run PeachTree audit and dataset gates
+        run: |
+          peachtree audit --dataset data/datasets/peachfuzz-instruct.jsonl --domain peachfuzz \
+            | tee reports/peachfuzz-audit.json
+          peachtree score --dataset data/datasets/peachfuzz-instruct.jsonl \
+            --json-output reports/peachfuzz-quality.json \
+            --markdown-output reports/peachfuzz-quality.md
+          peachtree dedup --source data/datasets/peachfuzz-instruct.jsonl \
+            --output data/datasets/peachfuzz-instruct.dedup.jsonl \
+            --report-json reports/peachfuzz-dedup.json \
+            --report-markdown reports/peachfuzz-dedup.md
+          peachtree readiness --dataset data/datasets/peachfuzz-instruct.dedup.jsonl \
+            --output reports/peachfuzz-readiness.json
+          peachtree license-gate --dataset data/datasets/peachfuzz-instruct.dedup.jsonl \
+            --json-output reports/peachfuzz-license-gate.json \
+            --markdown-output reports/peachfuzz-license-gate.md
+          peachtree model-card --dataset data/datasets/peachfuzz-instruct.dedup.jsonl \
+            --model-name PeachFuzz-Live-Dataset \
+            --manifest data/manifests/peachfuzz.json \
+            --quality-report reports/peachfuzz-quality.json \
+            --license-report reports/peachfuzz-license-gate.json \
+            --intended-use "Reviewed defensive fuzzing triage dataset candidate" \
+            --output reports/peachfuzz-model-card.md
+
+      - name: Upload review artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: peachtree-peachfuzz-live-review
+          if-no-files-found: warn
+          path: |
+            data/datasets/peachfuzz-instruct*.jsonl
+            data/manifests/peachfuzz.json
+            reports/peachfuzz-*
+
+      - name: Stage review artifacts for the review PR
+        run: |
+          git add -f \
+            data/datasets/peachfuzz-instruct.jsonl \
+            data/datasets/peachfuzz-instruct.dedup.jsonl \
+            data/manifests/peachfuzz.json \
+            reports/peachfuzz-lineage.json \
+            reports/peachfuzz-lineage.md \
+            reports/peachfuzz-integration.json \
+            reports/peachfuzz-audit.json \
+            reports/peachfuzz-quality.json \
+            reports/peachfuzz-quality.md \
+            reports/peachfuzz-dedup.json \
+            reports/peachfuzz-readiness.json \
+            reports/peachfuzz-license-gate.json \
+            reports/peachfuzz-model-card.md
+
+      - name: Open review pull request
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: peachtree/peachfuzz-live
+          base: ${{ github.ref_name }}
+          commit-message: "chore: update PeachFuzz integration dataset candidate"
+          title: "chore: PeachFuzz live integration dataset candidate"
+          body: |
+            Automated PeachTree <-> PeachFuzz integration candidate.
+
+            Human review is required before merge, release bundles, or trainer handoff.
+            Check:
+            - data/datasets/peachfuzz-instruct.jsonl and the deduplicated copy
+            - data/manifests/peachfuzz.json
+            - reports/peachfuzz-* lineage, quality, readiness, license, and model-card reports
+
+            Safety boundaries: local PeachFuzz checkout only, local parser targets only,
+            no payload execution by PeachTree, no network scanning, no automatic training,
+            and no direct push to the base branch.
+          labels: dataset, peachtree, peachfuzz, review-required
+          delete-branch: false
